@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 /// Auto-hiding reader chrome: a top bar and a bottom seek bar that float over
-/// the viewer, Mihon-style.
+/// the viewer.
 class ReaderChrome extends StatelessWidget {
   const ReaderChrome({
     super.key,
@@ -18,8 +18,6 @@ class ReaderChrome extends StatelessWidget {
     required this.onShowBookmarks,
     required this.onShowAnnotations,
     required this.onShowSettings,
-    required this.inkMode,
-    required this.onToggleInkMode,
   });
 
   final bool visible;
@@ -35,8 +33,6 @@ class ReaderChrome extends StatelessWidget {
   final VoidCallback onShowBookmarks;
   final VoidCallback onShowAnnotations;
   final VoidCallback onShowSettings;
-  final bool inkMode;
-  final VoidCallback onToggleInkMode;
 
   @override
   Widget build(BuildContext context) {
@@ -76,11 +72,6 @@ class ReaderChrome extends StatelessWidget {
                       icon: Icon(
                           isBookmarked ? Icons.bookmark : Icons.bookmark_border),
                       onPressed: onToggleBookmark,
-                    ),
-                    IconButton(
-                      tooltip: inkMode ? 'Exit pen mode' : 'Draw (pen mode)',
-                      icon: Icon(inkMode ? Icons.draw : Icons.edit_note),
-                      onPressed: onToggleInkMode,
                     ),
                     IconButton(
                       tooltip: 'Search in document',

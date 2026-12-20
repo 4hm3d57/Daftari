@@ -17,6 +17,7 @@ class AppSettings {
     this.defaultReaderConfigJson,
     this.navLayoutIndex = 0, // 0=edges,1=kindle-ish
     this.libraryColumnCount = 0, // 0 = auto
+    this.accentColorIndex = 0,
   });
 
   final int themeModeIndex;
@@ -24,6 +25,7 @@ class AppSettings {
   final String? defaultReaderConfigJson;
   final int navLayoutIndex;
   final int libraryColumnCount;
+  final int accentColorIndex;
 
   AppSettings copyWith({
     int? themeModeIndex,
@@ -31,6 +33,7 @@ class AppSettings {
     String? defaultReaderConfigJson,
     int? navLayoutIndex,
     int? libraryColumnCount,
+    int? accentColorIndex,
   }) {
     return AppSettings(
       themeModeIndex: themeModeIndex ?? this.themeModeIndex,
@@ -39,6 +42,7 @@ class AppSettings {
           defaultReaderConfigJson ?? this.defaultReaderConfigJson,
       navLayoutIndex: navLayoutIndex ?? this.navLayoutIndex,
       libraryColumnCount: libraryColumnCount ?? this.libraryColumnCount,
+      accentColorIndex: accentColorIndex ?? this.accentColorIndex,
     );
   }
 }
@@ -49,6 +53,7 @@ class SettingsNotifier extends Notifier<AppSettings> {
   static const _kDefaultReaderConfig = 'defaultReaderConfigJson';
   static const _kNavLayout = 'navLayoutIndex';
   static const _kColumns = 'libraryColumnCount';
+  static const _kAccent = 'accentColorIndex';
 
   SharedPreferences get _prefs => ref.read(sharedPrefsProvider);
 
@@ -61,6 +66,7 @@ class SettingsNotifier extends Notifier<AppSettings> {
       defaultReaderConfigJson: p.getString(_kDefaultReaderConfig),
       navLayoutIndex: p.getInt(_kNavLayout) ?? 0,
       libraryColumnCount: p.getInt(_kColumns) ?? 0,
+      accentColorIndex: p.getInt(_kAccent) ?? 0,
     );
   }
 
@@ -88,5 +94,10 @@ class SettingsNotifier extends Notifier<AppSettings> {
   void setLibraryColumnCount(int v) {
     _prefs.setInt(_kColumns, v);
     state = state.copyWith(libraryColumnCount: v);
+  }
+
+  void setAccentColorIndex(int v) {
+    _prefs.setInt(_kAccent, v);
+    state = state.copyWith(accentColorIndex: v);
   }
 }

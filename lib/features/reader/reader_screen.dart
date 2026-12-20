@@ -14,10 +14,8 @@ import '../../data/db/database.dart';
 import '../../data/db/database_provider.dart';
 import '../../data/settings/app_settings.dart';
 import 'annotation_utils.dart';
-import 'ink_utils.dart';
 import 'reader_chrome.dart';
 import 'reader_config.dart';
-import 'reader_ink.dart';
 import 'reader_layouts.dart';
 import 'reader_menu.dart';
 import 'reader_panels.dart';
@@ -40,22 +38,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   PdfDocument? _doc;
   List<PdfOutlineNode>? _outline;
+  bool _hasTextSelection = false;
 
   int _currentPage = 1;
+  int _dragStartPage = 1;
   bool _chromeVisible = false;
   bool _searching = false;
   int _lastAnnotColor = 0xFFFFF176;
   double? _brightness;
   Timer? _progressDebounce;
-
-  // Ink (pen/stylus drawing)
-  bool _inkMode = false;
-  InkTool _inkTool = InkTool.pen;
-  bool _inkEraser = false;
-  Color _inkColor = const Color(0xFF212121);
-  double _inkWidth = 6;
-  final List<_InkOp> _inkUndo = [];
-  final List<_InkOp> _inkRedo = [];
 
   ReaderConfig get _config =>
       ref.read(readerConfigProvider(widget.bookId)) ?? const ReaderConfig();
@@ -170,6 +161,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       layoutPages: (pages, params) => buildLayout(pages, params, cfg),
       onPageChanged: _onPageChanged,
       onGeneralTap: _onGeneralTap,
+      onInteractionStart: (_) =>
+          _dragStartPage = _controller.pageNumber ?? _currentPage,
       onInteractionEnd: _onInteractionEnd,
       onViewerReady: (doc, _) {
         setState(() => _doc = doc);
@@ -179,17 +172,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             duration: Duration.zero);
       },
       pageOverlaysBuilder: _pageOverlays,
-      viewerOverlayBuilder: (context, size, handleLinkTap) => [
-        PdfViewerScrollThumb(
-          controller: _controller,
-          orientation: cfg.mode.isHorizontal
-              ? ScrollbarOrientation.bottom
-              : ScrollbarOrientation.right,
-        ),
-      ],
       customizeContextMenuItems: _customizeContextMenu,
       pageImageColorFilter: _colorFilter(cfg),
-      textSelectionParams: PdfTextSelectionParams(enabled: !_inkMode),
+      textSelectionParams:
+          PdfTextSelectionParams(onTextSelectionChange: _onTextSelectionChange),
       linkHandlerParams: PdfLinkHandlerParams(onLinkTap: _onLinkTap),
       keyHandlerParams: const PdfViewerKeyHandlerParams(autofocus: true),
       onKey: _onKey,
@@ -263,16 +249,71 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   void _pageBack() => _navToPage(_currentPage - 1 * _dirMultiplier());
 
+  /// ViewPager-style paging: a fling moves exactly one page from the
+  /// page the drag started on; a slow release snaps to the most-visible page.
+  /// If the page still has cropped content in the fling direction (fill mode),
+  /// the first fling pans to the page edge; the next one turns the page.
+  /// Runs post-frame because pdfrx starts its own fling inertia right after
+  /// this callback — we kill it, then drive the transition ourselves.
   void _onInteractionEnd(ScaleEndDetails details) {
-    // Snap to the most-visible page in paged modes when not zoomed in.
     if (_config.mode.isContinuous || !_controller.isReady) return;
     final rest = _restZoom(_pageRect(_currentPage));
-    if (_controller.currentZoom > rest * 1.05) return;
-    final page = _controller.pageNumber;
-    if (page != null) {
-      _navToPage(page, duration: const Duration(milliseconds: 160));
-    }
+    if (_controller.currentZoom > rest * 1.05) return; // zoomed: free pan
+    final v = details.velocity.pixelsPerSecond;
+    final horizontal = _config.mode.isHorizontal;
+    final axisVelocity = horizontal ? v.dx : v.dy;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_controller.isReady) return;
+      _controller.stopInteractiveViewerAnimation();
+      if (axisVelocity.abs() >= 400) {
+        // LTR/vertical: negative velocity reveals content after the page.
+        var dir = axisVelocity < 0 ? 1 : -1;
+        if (_config.mode == ReadingMode.pagedRtl) dir = -dir;
+        if (_panWithinPage(dir)) return; // cropped page: pan to edge first
+        _navToPage(_dragStartPage + dir,
+            duration: const Duration(milliseconds: 200));
+      } else {
+        _navToPage(_controller.pageNumber ?? _dragStartPage,
+            duration: const Duration(milliseconds: 200));
+      }
+    });
   }
+
+  /// If the most-visible page still has content in the scroll direction
+  /// ([dir] > 0 = toward next), animate the viewport to that page edge and
+  /// return true. Otherwise return false → caller should turn the page.
+  bool _panWithinPage(int dir) {
+    final page = _controller.pageNumber ?? _currentPage;
+    final rect = _pageRect(page);
+    final vis = _controller.visibleRect;
+    const eps = 2.0;
+    if (_config.mode.isHorizontal) {
+      if (dir > 0 && vis.right < rect.right - eps) {
+        _panTo(Offset(rect.right - vis.width, vis.top));
+        return true;
+      }
+      if (dir < 0 && vis.left > rect.left + eps) {
+        _panTo(Offset(rect.left, vis.top));
+        return true;
+      }
+    } else {
+      if (dir > 0 && vis.bottom < rect.bottom - eps) {
+        _panTo(Offset(vis.left, rect.bottom - vis.height));
+        return true;
+      }
+      if (dir < 0 && vis.top > rect.top + eps) {
+        _panTo(Offset(vis.left, rect.top));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _panTo(Offset documentOffset) => _controller.goToPosition(
+        documentOffset: documentOffset,
+        zoom: _controller.currentZoom,
+        duration: const Duration(milliseconds: 150),
+      );
 
   bool _onGeneralTap(
     BuildContext context,
@@ -281,6 +322,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   ) {
     if (details.type != PdfViewerGeneralTapType.tap) return false;
     if (details.tapOn == PdfViewerPart.selectedText) return false;
+
+    // A tap anywhere while a selection is active just dismisses it —
+    // don't let it fall through to the page-turn zones.
+    if (_hasTextSelection) {
+      _controller.textSelectionDelegate.clearTextSelection();
+      return true;
+    }
 
     // Annotation tap?
     final annots = ref.read(annotationsProvider(widget.bookId)).value;
@@ -328,6 +376,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _toggleChrome();
     }
     return true;
+  }
+
+  void _onTextSelectionChange(PdfTextSelection selection) {
+    _hasTextSelection = selection.hasSelectedText;
   }
 
   void _toggleChrome() => setState(() => _chromeVisible = !_chromeVisible);
@@ -421,13 +473,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             ?.where((a) => a.page == page.pageNumber)
             .toList() ??
         const [];
-    final ink = ref
-            .watch(inkStrokesProvider(widget.bookId))
-            .value
-            ?.where((s) => s.page == page.pageNumber)
-            .toList() ??
-        const [];
-    if (annots.isEmpty && ink.isEmpty) return const [];
+    if (annots.isEmpty) return const [];
     // pdfrx places the returned widgets inside a Stack already positioned and
     // sized to the page rect, so children are in page-local coordinates.
     return [
@@ -450,108 +496,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             ),
           ),
         ),
-      if (ink.isNotEmpty)
-        Positioned.fill(
-          child: IgnorePointer(
-            child: CustomPaint(
-              painter: CommittedInkPainter(
-                strokes: [
-                  for (final s in ink)
-                    (
-                      _inkToolOf(s.tool),
-                      Color(s.color),
-                      s.width,
-                      decodeInkPoints(s.pointsJson),
-                    ),
-                ],
-                page: page,
-                pageRect: pageRect,
-              ),
-            ),
-          ),
-        ),
     ];
   }
-
-  InkTool _inkToolOf(String t) => switch (t) {
-        'marker' => InkTool.marker,
-        'highlighter' => InkTool.highlighter,
-        _ => InkTool.pen,
-      };
-
-  // ---------- ink mode ----------
-
-  void _toggleInkMode() => setState(() => _inkMode = !_inkMode);
-
-  Future<void> _onInkCommit(List<InkStrokesCompanion> companions) async {
-    final db = ref.read(databaseProvider);
-    final drawn = <InkStroke>[];
-    for (final c in companions) {
-      drawn.add(_inkRowOf(await db.insertInkStroke(c), c));
-    }
-    _inkUndo.add(_InkOp(drawn: drawn, erased: const []));
-    _inkRedo.clear();
-    setState(() {});
-  }
-
-  Future<void> _onInkErase(List<InkStroke> rows) async {
-    final db = ref.read(databaseProvider);
-    await db.deleteInkStrokesById(rows.map((r) => r.id).toSet());
-    _inkUndo.add(
-        _InkOp(drawn: const [], erased: [for (final r in rows) _companionOf(r)]));
-    _inkRedo.clear();
-    setState(() {});
-  }
-
-  Future<void> _undoInk() async {
-    if (_inkUndo.isEmpty) return;
-    final inverse = await _applyInkOp(_inkUndo.removeLast());
-    _inkRedo.add(inverse);
-    setState(() {});
-  }
-
-  Future<void> _redoInk() async {
-    if (_inkRedo.isEmpty) return;
-    final inverse = await _applyInkOp(_inkRedo.removeLast());
-    _inkUndo.add(inverse);
-    setState(() {});
-  }
-
-  /// Deletes [op.drawn] and re-inserts [op.erased]; returns the inverse op.
-  Future<_InkOp> _applyInkOp(_InkOp op) async {
-    final db = ref.read(databaseProvider);
-    final invDrawn = <InkStroke>[];
-    final invErased = <InkStrokesCompanion>[];
-    for (final row in op.drawn) {
-      await db.deleteInkStroke(row.id);
-      invErased.add(_companionOf(row));
-    }
-    for (final c in op.erased) {
-      invDrawn.add(_inkRowOf(await db.insertInkStroke(c), c));
-    }
-    return _InkOp(drawn: invDrawn, erased: invErased);
-  }
-
-  InkStrokesCompanion _companionOf(InkStroke r) => InkStrokesCompanion(
-        bookId: Value(r.bookId),
-        page: Value(r.page),
-        tool: Value(r.tool),
-        color: Value(r.color),
-        width: Value(r.width),
-        pointsJson: Value(r.pointsJson),
-        createdAt: Value(r.createdAt),
-      );
-
-  InkStroke _inkRowOf(int id, InkStrokesCompanion c) => InkStroke(
-        id: id,
-        bookId: c.bookId.value,
-        page: c.page.value,
-        tool: c.tool.value,
-        color: c.color.value,
-        width: c.width.value,
-        pointsJson: c.pointsJson.value,
-        createdAt: c.createdAt.value,
-      );
 
   AnnotationType _typeOf(String t) => switch (t) {
         'highlight' => AnnotationType.highlight,
@@ -785,22 +731,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   params: _buildParams(),
                 ),
               ),
-              if (_inkMode)
-                Positioned.fill(
-                  child: ReaderInkLayer(
-                    controller: _controller,
-                    bookId: widget.bookId,
-                    tool: _inkTool,
-                    eraser: _inkEraser,
-                    color: _inkColor,
-                    width: _inkWidth,
-                    strokesForBook: () =>
-                        ref.read(inkStrokesProvider(widget.bookId)).value ??
-                            const [],
-                    onCommit: _onInkCommit,
-                    onErase: _onInkErase,
-                  ),
-                ),
               ReaderChrome(
                 visible: _chromeVisible && !_searching,
                 title: book.title,
@@ -815,40 +745,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                 onShowBookmarks: _showBookmarks,
                 onShowAnnotations: _showAnnotations,
                 onShowSettings: _showSettings,
-                inkMode: _inkMode,
-                onToggleInkMode: _toggleInkMode,
               ),
-              if (_inkMode)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  // Top-center: clears the scroll thumb (bottom/right edge),
-                  // the seek bar, and the system nav bar.
-                  top: MediaQuery.viewPaddingOf(context).top +
-                      (_chromeVisible && !_searching
-                          ? kToolbarHeight + 8
-                          : 12),
-                  child: Center(
-                    child: InkToolbar(
-                      tool: _inkTool,
-                      eraser: _inkEraser,
-                      color: _inkColor,
-                      width: _inkWidth,
-                      canUndo: _inkUndo.isNotEmpty,
-                      canRedo: _inkRedo.isNotEmpty,
-                      onChanged: ({tool, eraser, color, width}) =>
-                          setState(() {
-                        _inkTool = tool ?? _inkTool;
-                        _inkEraser = eraser ?? _inkEraser;
-                        _inkColor = color ?? _inkColor;
-                        _inkWidth = width ?? _inkWidth;
-                      }),
-                      onUndo: _undoInk,
-                      onRedo: _redoInk,
-                      onClose: _toggleInkMode,
-                    ),
-                  ),
-                ),
               if (_searching) _buildSearchBar(),
             ],
           );
@@ -923,15 +820,4 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       ),
     );
   }
-}
-
-/// One undoable ink edit: rows drawn minus rows erased in a single action.
-class _InkOp {
-  _InkOp({required this.drawn, required this.erased});
-
-  /// Rows to delete when this op is undone.
-  final List<InkStroke> drawn;
-
-  /// Rows to re-insert when this op is undone.
-  final List<InkStrokesCompanion> erased;
 }

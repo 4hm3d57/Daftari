@@ -17,10 +17,6 @@ final annotationsProvider = StreamProvider.family<List<Annotation>, int>(
   (ref, bookId) => ref.watch(databaseProvider).watchAnnotations(bookId),
 );
 
-final inkStrokesProvider = StreamProvider.family<List<InkStroke>, int>(
-  (ref, bookId) => ref.watch(databaseProvider).watchInkStrokes(bookId),
-);
-
 /// Per-book reader configuration, shared between the reader screen and the
 /// settings sheet so both rebuild instantly on change.
 final readerConfigProvider =

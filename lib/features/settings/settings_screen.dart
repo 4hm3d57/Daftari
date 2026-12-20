@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/theme.dart';
 import '../../data/db/database_provider.dart';
 import '../../data/settings/app_settings.dart';
 import '../library/library_providers.dart';
@@ -30,6 +31,15 @@ class SettingsScreen extends ConsumerWidget {
               _ => 'System',
             }),
             onTap: () => _pickTheme(context, ref),
+          ),
+          ListTile(
+            title: const Text('Accent color'),
+            subtitle: const Text('Used across the whole app'),
+            trailing: CircleAvatar(
+              radius: 12,
+              backgroundColor: AppTheme.accent(settings.accentColorIndex),
+            ),
+            onTap: () => _pickAccent(context, ref),
           ),
           SwitchListTile(
             title: const Text('Pure black dark theme'),
@@ -92,7 +102,7 @@ class SettingsScreen extends ConsumerWidget {
               radius: 20,
             ),
             title: Text('Daftari'),
-            subtitle: Text('A Mihon-inspired PDF reader'),
+            subtitle: Text('A simple, fast PDF reader'),
           ),
         ],
       ),
@@ -118,6 +128,40 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
     if (v != null) ref.read(settingsProvider.notifier).setThemeModeIndex(v);
+  }
+
+  Future<void> _pickAccent(BuildContext context, WidgetRef ref) async {
+    final current = ref.read(settingsProvider).accentColorIndex;
+    final v = await showDialog<int>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Accent color'),
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 16,
+              children: [
+                for (var i = 0; i < AppTheme.accentColors.length; i++)
+                  InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () => Navigator.pop(ctx, i),
+                    child: CircleAvatar(
+                      radius: 22,
+                      backgroundColor: AppTheme.accentColors[i],
+                      child: i == current
+                          ? const Icon(Icons.check, color: Colors.white)
+                          : null,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (v != null) ref.read(settingsProvider.notifier).setAccentColorIndex(v);
   }
 
   Future<void> _pickNavLayout(BuildContext context, WidgetRef ref) async {

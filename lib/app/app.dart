@@ -20,8 +20,10 @@ class DaftariApp extends ConsumerWidget {
     return MaterialApp.router(
       title: 'Daftari',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(amoled: settings.amoledDark),
+      theme: AppTheme.light(seedIndex: settings.accentColorIndex),
+      darkTheme: AppTheme.dark(
+          amoled: settings.amoledDark,
+          seedIndex: settings.accentColorIndex),
       themeMode: themeMode,
       routerConfig: router,
     );

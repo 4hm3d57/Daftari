@@ -7,7 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'reader_config.dart';
 import 'reader_providers.dart';
 
-/// Mihon-style reader settings bottom sheet.
+/// Reader settings bottom sheet.
 ///
 /// Reads config from [readerConfigProvider] and writes through the notifier,
 /// so taps rebuild instantly instead of round-tripping through the screen.
