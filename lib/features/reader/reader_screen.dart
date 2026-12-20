@@ -14,8 +14,10 @@ import '../../data/db/database.dart';
 import '../../data/db/database_provider.dart';
 import '../../data/settings/app_settings.dart';
 import 'annotation_utils.dart';
+import 'ink_utils.dart';
 import 'reader_chrome.dart';
 import 'reader_config.dart';
+import 'reader_ink.dart';
 import 'reader_layouts.dart';
 import 'reader_menu.dart';
 import 'reader_panels.dart';
@@ -36,7 +38,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   final _searchCtrl = TextEditingController();
   final _searchFocus = FocusNode();
 
-  ReaderConfig _config = const ReaderConfig();
   PdfDocument? _doc;
   List<PdfOutlineNode>? _outline;
 
@@ -47,23 +48,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   double? _brightness;
   Timer? _progressDebounce;
 
+  // Ink (pen/stylus drawing)
+  bool _inkMode = false;
+  InkTool _inkTool = InkTool.pen;
+  bool _inkEraser = false;
+  Color _inkColor = const Color(0xFF212121);
+  double _inkWidth = 6;
+  final List<_InkOp> _inkUndo = [];
+  final List<_InkOp> _inkRedo = [];
+
+  ReaderConfig get _config =>
+      ref.read(readerConfigProvider(widget.bookId)) ?? const ReaderConfig();
+
   @override
   void initState() {
     super.initState();
     _searcher = PdfTextSearcher(_controller)..addListener(_onSearchChanged);
-    _loadConfig();
-  }
-
-  Future<void> _loadConfig() async {
-    final book = await ref.read(bookProvider(widget.bookId).future);
-    if (book == null || !mounted) return;
-    final defaults = ReaderConfig.fromJsonString(
-            ref.read(settingsProvider).defaultReaderConfigJson) ??
-        const ReaderConfig();
-    setState(() {
-      _config = ReaderConfig.fromJsonString(book.readerConfigJson) ?? defaults;
-    });
-    _applyConfigSideEffects(_config);
   }
 
   void _applyConfigSideEffects(ReaderConfig cfg) {
@@ -84,15 +84,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     } catch (_) {/* unsupported platform */}
   }
 
-  void _updateConfig(ReaderConfig cfg) {
-    setState(() => _config = cfg);
-    _applyConfigSideEffects(cfg);
-    ref
-        .read(databaseProvider)
-        .updateReaderConfig(widget.bookId, cfg.toJsonString());
-    _controller.invalidate();
-  }
-
   @override
   void dispose() {
     _progressDebounce?.cancel();
@@ -106,6 +97,62 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           .catchError((_) {});
     }
     super.dispose();
+  }
+
+  // ---------- fit / zoom ----------
+
+  /// The zoom level that implements the current [PageFit] for [rect].
+  double _restZoom(Rect rect) {
+    switch (_config.pageFit) {
+      case PageFit.fitPage:
+        return _controller.alternativeFitScale ?? _controller.coverScale;
+      case PageFit.fitWidth:
+        final margin = _controller.params.margin;
+        return _controller.viewSize.width / (rect.width + margin * 2);
+      case PageFit.fill:
+        // coverScale = fill: fit-height for horizontal strips, fit-width for
+        // vertical stacks.
+        return _controller.coverScale;
+    }
+  }
+
+  Rect _pageRect(int page) => _controller.layout.pageLayouts[page - 1];
+
+  /// Navigate to [page] honoring the current [PageFit].
+  /// `controller.goToPage` always zooms out to fit the whole page, which breaks
+  /// fill/fit-width modes — for those we drive `goToPosition` ourselves.
+  void _navToPage(int page, {Duration duration = const Duration(milliseconds: 200)}) {
+    if (!_controller.isReady) return;
+    final p = page.clamp(1, _controller.pageCount);
+    if (_config.pageFit == PageFit.fitPage) {
+      _controller.goToPage(pageNumber: p, duration: duration);
+      return;
+    }
+    final rect = _pageRect(p);
+    final view = _controller.viewSize;
+    final zoom = _restZoom(rect);
+    final Offset pos;
+    if (_config.mode.isHorizontal) {
+      if (_config.pageFit == PageFit.fill) {
+        // Page fills the view height; center it horizontally (it may overflow
+        // the width, which is the intended "cover" behavior).
+        pos = Offset(rect.center.dx - view.width / (2 * zoom), 0);
+      } else {
+        // fitWidth: page fills width, centered vertically.
+        final margin = _controller.params.margin;
+        pos = Offset(
+          rect.left - margin,
+          rect.top - (view.height - rect.height * zoom) / (2 * zoom),
+        );
+      }
+    } else {
+      // Vertical layouts: fill == fit-width; jump to the page top, centered.
+      pos = Offset(
+        rect.center.dx - view.width / (2 * zoom),
+        rect.top - _controller.params.margin,
+      );
+    }
+    _controller.goToPosition(documentOffset: pos, zoom: zoom, duration: duration);
   }
 
   // ---------- viewer params ----------
@@ -124,11 +171,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       onPageChanged: _onPageChanged,
       onGeneralTap: _onGeneralTap,
       onInteractionEnd: _onInteractionEnd,
-      onViewerReady: (doc, _) => setState(() => _doc = doc),
+      onViewerReady: (doc, _) {
+        setState(() => _doc = doc);
+        // The built-in initial goToPage zooms out to fit the whole page;
+        // re-navigate so fill/fit-width modes open correctly.
+        _navToPage(_controller.pageNumber ?? _currentPage,
+            duration: Duration.zero);
+      },
       pageOverlaysBuilder: _pageOverlays,
+      viewerOverlayBuilder: (context, size, handleLinkTap) => [
+        PdfViewerScrollThumb(
+          controller: _controller,
+          orientation: cfg.mode.isHorizontal
+              ? ScrollbarOrientation.bottom
+              : ScrollbarOrientation.right,
+        ),
+      ],
       customizeContextMenuItems: _customizeContextMenu,
       pageImageColorFilter: _colorFilter(cfg),
-      textSelectionParams: const PdfTextSelectionParams(enabled: true),
+      textSelectionParams: PdfTextSelectionParams(enabled: !_inkMode),
       linkHandlerParams: PdfLinkHandlerParams(onLinkTap: _onLinkTap),
       keyHandlerParams: const PdfViewerKeyHandlerParams(autofocus: true),
       onKey: _onKey,
@@ -196,28 +257,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     });
   }
 
-  void _goToPage(int page) {
-    if (!_controller.isReady) return;
-    final p = page.clamp(1, _controller.pageCount);
-    _controller.goToPage(pageNumber: p);
-  }
+  int _dirMultiplier() => _config.mode == ReadingMode.pagedRtl ? -1 : 1;
 
-  int _dirMultiplier() =>
-      _config.mode == ReadingMode.pagedRtl ? -1 : 1;
+  void _pageForward() => _navToPage(_currentPage + 1 * _dirMultiplier());
 
-  void _pageForward() =>
-      _goToPage(_currentPage + 1 * _dirMultiplier());
-
-  void _pageBack() => _goToPage(_currentPage - 1 * _dirMultiplier());
+  void _pageBack() => _navToPage(_currentPage - 1 * _dirMultiplier());
 
   void _onInteractionEnd(ScaleEndDetails details) {
     // Snap to the most-visible page in paged modes when not zoomed in.
     if (_config.mode.isContinuous || !_controller.isReady) return;
-    if (_controller.currentZoom > _controller.minScale * 1.05) return;
+    final rest = _restZoom(_pageRect(_currentPage));
+    if (_controller.currentZoom > rest * 1.05) return;
     final page = _controller.pageNumber;
     if (page != null) {
-      _controller.goToPage(
-          pageNumber: page, duration: const Duration(milliseconds: 160));
+      _navToPage(page, duration: const Duration(milliseconds: 160));
     }
   }
 
@@ -329,10 +382,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         _pageForward();
         return true;
       case LogicalKeyboardKey.home:
-        _goToPage(1);
+        _navToPage(1);
         return true;
       case LogicalKeyboardKey.end:
-        if (_controller.isReady) _goToPage(_controller.pageCount);
+        if (_controller.isReady) _navToPage(_controller.pageCount);
         return true;
       case LogicalKeyboardKey.equal:
       case LogicalKeyboardKey.numpadAdd:
@@ -368,27 +421,137 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             ?.where((a) => a.page == page.pageNumber)
             .toList() ??
         const [];
-    if (annots.isEmpty) return const [];
-    final entries = [
-      for (final a in annots)
-        (
-          _typeOf(a.type),
-          Color(a.color),
-          decodeRects(a.rectsJson),
-        ),
-    ];
+    final ink = ref
+            .watch(inkStrokesProvider(widget.bookId))
+            .value
+            ?.where((s) => s.page == page.pageNumber)
+            .toList() ??
+        const [];
+    if (annots.isEmpty && ink.isEmpty) return const [];
+    // pdfrx places the returned widgets inside a Stack already positioned and
+    // sized to the page rect, so children are in page-local coordinates.
     return [
-      Positioned.fromRect(
-        rect: pageRect,
-        child: IgnorePointer(
-          child: CustomPaint(
-            painter: AnnotationPainter(
-                entries: entries, page: page, pageRect: pageRect),
+      if (annots.isNotEmpty)
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(
+              painter: AnnotationPainter(
+                entries: [
+                  for (final a in annots)
+                    (
+                      _typeOf(a.type),
+                      Color(a.color),
+                      decodeRects(a.rectsJson),
+                    ),
+                ],
+                page: page,
+                pageRect: pageRect,
+              ),
+            ),
           ),
         ),
-      ),
+      if (ink.isNotEmpty)
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(
+              painter: CommittedInkPainter(
+                strokes: [
+                  for (final s in ink)
+                    (
+                      _inkToolOf(s.tool),
+                      Color(s.color),
+                      s.width,
+                      decodeInkPoints(s.pointsJson),
+                    ),
+                ],
+                page: page,
+                pageRect: pageRect,
+              ),
+            ),
+          ),
+        ),
     ];
   }
+
+  InkTool _inkToolOf(String t) => switch (t) {
+        'marker' => InkTool.marker,
+        'highlighter' => InkTool.highlighter,
+        _ => InkTool.pen,
+      };
+
+  // ---------- ink mode ----------
+
+  void _toggleInkMode() => setState(() => _inkMode = !_inkMode);
+
+  Future<void> _onInkCommit(List<InkStrokesCompanion> companions) async {
+    final db = ref.read(databaseProvider);
+    final drawn = <InkStroke>[];
+    for (final c in companions) {
+      drawn.add(_inkRowOf(await db.insertInkStroke(c), c));
+    }
+    _inkUndo.add(_InkOp(drawn: drawn, erased: const []));
+    _inkRedo.clear();
+    setState(() {});
+  }
+
+  Future<void> _onInkErase(List<InkStroke> rows) async {
+    final db = ref.read(databaseProvider);
+    await db.deleteInkStrokesById(rows.map((r) => r.id).toSet());
+    _inkUndo.add(
+        _InkOp(drawn: const [], erased: [for (final r in rows) _companionOf(r)]));
+    _inkRedo.clear();
+    setState(() {});
+  }
+
+  Future<void> _undoInk() async {
+    if (_inkUndo.isEmpty) return;
+    final inverse = await _applyInkOp(_inkUndo.removeLast());
+    _inkRedo.add(inverse);
+    setState(() {});
+  }
+
+  Future<void> _redoInk() async {
+    if (_inkRedo.isEmpty) return;
+    final inverse = await _applyInkOp(_inkRedo.removeLast());
+    _inkUndo.add(inverse);
+    setState(() {});
+  }
+
+  /// Deletes [op.drawn] and re-inserts [op.erased]; returns the inverse op.
+  Future<_InkOp> _applyInkOp(_InkOp op) async {
+    final db = ref.read(databaseProvider);
+    final invDrawn = <InkStroke>[];
+    final invErased = <InkStrokesCompanion>[];
+    for (final row in op.drawn) {
+      await db.deleteInkStroke(row.id);
+      invErased.add(_companionOf(row));
+    }
+    for (final c in op.erased) {
+      invDrawn.add(_inkRowOf(await db.insertInkStroke(c), c));
+    }
+    return _InkOp(drawn: invDrawn, erased: invErased);
+  }
+
+  InkStrokesCompanion _companionOf(InkStroke r) => InkStrokesCompanion(
+        bookId: Value(r.bookId),
+        page: Value(r.page),
+        tool: Value(r.tool),
+        color: Value(r.color),
+        width: Value(r.width),
+        pointsJson: Value(r.pointsJson),
+        createdAt: Value(r.createdAt),
+      );
+
+  InkStroke _inkRowOf(int id, InkStrokesCompanion c) => InkStroke(
+        id: id,
+        bookId: c.bookId.value,
+        page: c.page.value,
+        tool: c.tool.value,
+        color: c.color.value,
+        width: c.width.value,
+        pointsJson: c.pointsJson.value,
+        createdAt: c.createdAt.value,
+      );
 
   AnnotationType _typeOf(String t) => switch (t) {
         'highlight' => AnnotationType.highlight,
@@ -529,7 +692,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         bookmarks: marks,
         onJump: (p) {
           Navigator.pop(context);
-          _goToPage(p);
+          _navToPage(p);
         },
         onDelete: (id) => ref.read(databaseProvider).deleteBookmark(id),
       ),
@@ -549,7 +712,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
             annotations: annots,
             onJump: (p) {
               Navigator.pop(context);
-              _goToPage(p);
+              _navToPage(p);
             },
             onDelete: (a) =>
                 ref.read(databaseProvider).deleteAnnotation(a.id),
@@ -563,12 +726,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   void _showSettings() {
     ReaderMenu.show(
       context,
-      config: _config,
-      onChanged: _updateConfig,
+      bookId: widget.bookId,
       brightness: _brightness,
       onBrightnessChanged: (v) {
         _setBrightness(v);
-        _updateConfig(_config.copyWith(brightnessOverride: () => v));
+        ref
+            .read(readerConfigProvider(widget.bookId).notifier)
+            .update(_config.copyWith(brightnessOverride: () => v));
       },
     );
   }
@@ -581,9 +745,23 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(readerConfigProvider(widget.bookId), (prev, next) {
+      if (next == null) return;
+      _applyConfigSideEffects(next);
+      final changedLayout = prev != null &&
+          (prev.mode != next.mode ||
+              prev.dualPage != next.dualPage ||
+              prev.pageFit != next.pageFit);
+      if (changedLayout && _controller.isReady) {
+        _controller.invalidate();
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => _navToPage(_currentPage));
+      }
+    });
     final bookAsync = ref.watch(bookProvider(widget.bookId));
     final bookmarks =
         ref.watch(bookmarksProvider(widget.bookId)).value ?? const [];
+    final config = ref.watch(readerConfigProvider(widget.bookId));
     final isBookmarked = bookmarks.any((b) => b.page == _currentPage);
 
     return Scaffold(
@@ -593,6 +771,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         data: (book) {
           if (book == null) {
             return const Center(child: Text('Book not found'));
+          }
+          if (config == null) {
+            return const Center(child: CircularProgressIndicator());
           }
           return Stack(
             children: [
@@ -604,6 +785,22 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   params: _buildParams(),
                 ),
               ),
+              if (_inkMode)
+                Positioned.fill(
+                  child: ReaderInkLayer(
+                    controller: _controller,
+                    bookId: widget.bookId,
+                    tool: _inkTool,
+                    eraser: _inkEraser,
+                    color: _inkColor,
+                    width: _inkWidth,
+                    strokesForBook: () =>
+                        ref.read(inkStrokesProvider(widget.bookId)).value ??
+                            const [],
+                    onCommit: _onInkCommit,
+                    onErase: _onInkErase,
+                  ),
+                ),
               ReaderChrome(
                 visible: _chromeVisible && !_searching,
                 title: book.title,
@@ -613,12 +810,45 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                 onBack: () => context.pop(),
                 onToggleBookmark: _toggleBookmark,
                 onSearch: _openSearch,
-                onSeek: (v) => _goToPage(v.round()),
+                onSeek: (v) => _navToPage(v.round()),
                 onShowOutline: _showOutline,
                 onShowBookmarks: _showBookmarks,
                 onShowAnnotations: _showAnnotations,
                 onShowSettings: _showSettings,
+                inkMode: _inkMode,
+                onToggleInkMode: _toggleInkMode,
               ),
+              if (_inkMode)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  // Top-center: clears the scroll thumb (bottom/right edge),
+                  // the seek bar, and the system nav bar.
+                  top: MediaQuery.viewPaddingOf(context).top +
+                      (_chromeVisible && !_searching
+                          ? kToolbarHeight + 8
+                          : 12),
+                  child: Center(
+                    child: InkToolbar(
+                      tool: _inkTool,
+                      eraser: _inkEraser,
+                      color: _inkColor,
+                      width: _inkWidth,
+                      canUndo: _inkUndo.isNotEmpty,
+                      canRedo: _inkRedo.isNotEmpty,
+                      onChanged: ({tool, eraser, color, width}) =>
+                          setState(() {
+                        _inkTool = tool ?? _inkTool;
+                        _inkEraser = eraser ?? _inkEraser;
+                        _inkColor = color ?? _inkColor;
+                        _inkWidth = width ?? _inkWidth;
+                      }),
+                      onUndo: _undoInk,
+                      onRedo: _redoInk,
+                      onClose: _toggleInkMode,
+                    ),
+                  ),
+                ),
               if (_searching) _buildSearchBar(),
             ],
           );
@@ -693,4 +923,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       ),
     );
   }
+}
+
+/// One undoable ink edit: rows drawn minus rows erased in a single action.
+class _InkOp {
+  _InkOp({required this.drawn, required this.erased});
+
+  /// Rows to delete when this op is undone.
+  final List<InkStroke> drawn;
+
+  /// Rows to re-insert when this op is undone.
+  final List<InkStrokesCompanion> erased;
 }

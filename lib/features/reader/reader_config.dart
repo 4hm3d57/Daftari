@@ -20,10 +20,19 @@ enum ReadingMode {
 
 enum ReaderBackground { white, black, gray, sepia }
 
+/// How pages are fitted in the viewport.
+///
+/// - [fill]: fill the viewport (fit height in horizontal modes, fit width in
+///   vertical modes) — content may be cropped on the other axis.
+/// - [fitWidth]: page width always fits the viewport.
+/// - [fitPage]: the whole page fits (may leave space around it).
+enum PageFit { fill, fitWidth, fitPage }
+
 /// Per-book reader settings; unset fields fall back to global defaults.
 class ReaderConfig {
   const ReaderConfig({
     this.mode = ReadingMode.pagedLtr,
+    this.pageFit = PageFit.fill,
     this.dualPage = false,
     this.invertColors = false,
     this.grayscale = false,
@@ -33,6 +42,7 @@ class ReaderConfig {
   });
 
   final ReadingMode mode;
+  final PageFit pageFit;
   final bool dualPage;
   final bool invertColors;
   final bool grayscale;
@@ -46,6 +56,7 @@ class ReaderConfig {
 
   ReaderConfig copyWith({
     ReadingMode? mode,
+    PageFit? pageFit,
     bool? dualPage,
     bool? invertColors,
     bool? grayscale,
@@ -55,6 +66,7 @@ class ReaderConfig {
   }) {
     return ReaderConfig(
       mode: mode ?? this.mode,
+      pageFit: pageFit ?? this.pageFit,
       dualPage: dualPage ?? this.dualPage,
       invertColors: invertColors ?? this.invertColors,
       grayscale: grayscale ?? this.grayscale,
@@ -70,6 +82,7 @@ class ReaderConfig {
 
   Map<String, dynamic> toJson() => {
         'mode': mode.index,
+        'pageFit': pageFit.index,
         'dualPage': dualPage,
         'invertColors': invertColors,
         'grayscale': grayscale,
@@ -83,6 +96,7 @@ class ReaderConfig {
   factory ReaderConfig.fromJson(Map<String, dynamic> j) {
     return ReaderConfig(
       mode: ReadingMode.values[j['mode'] as int? ?? 0],
+      pageFit: PageFit.values[j['pageFit'] as int? ?? 0],
       dualPage: j['dualPage'] as bool? ?? false,
       invertColors: j['invertColors'] as bool? ?? false,
       grayscale: j['grayscale'] as bool? ?? false,

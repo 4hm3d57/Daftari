@@ -53,12 +53,36 @@ class Annotations extends Table {
   IntColumn get updatedAt => integer()();
 }
 
-@DriftDatabase(tables: [Books, Categories, BookCategories, Bookmarks, Annotations])
+/// Freehand pen/stylus strokes drawn on a page.
+///
+/// [pointsJson] is `[[x, y, pressure], ...]` in PDF page coordinates
+/// (bottom-left origin), like annotation rects.
+class InkStrokes extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get bookId =>
+      integer().references(Books, #id, onDelete: KeyAction.cascade)();
+  IntColumn get page => integer()();
+  TextColumn get tool => text()(); // pen | marker | highlighter
+  IntColumn get color => integer()();
+  RealColumn get width => real()();
+  TextColumn get pointsJson => text()();
+  IntColumn get createdAt => integer()();
+}
+
+@DriftDatabase(
+    tables: [Books, Categories, BookCategories, Bookmarks, Annotations, InkStrokes])
 class DaftariDatabase extends _$DaftariDatabase {
   DaftariDatabase() : super(driftDatabase(name: 'daftari'));
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onUpgrade: (m, from, to) async {
+          if (from < 2) await m.createTable(inkStrokes);
+        },
+      );
 
   // ---- Books ----
 
@@ -205,4 +229,22 @@ class DaftariDatabase extends _$DaftariDatabase {
 
   Future<void> deleteAnnotation(int id) =>
       (delete(annotations)..where((a) => a.id.equals(id))).go();
+
+  // ---- Ink strokes ----
+
+  Stream<List<InkStroke>> watchInkStrokes(int bookId) {
+    final q = select(inkStrokes)
+      ..where((s) => s.bookId.equals(bookId))
+      ..orderBy([(s) => OrderingTerm.asc(s.id)]);
+    return q.watch();
+  }
+
+  Future<int> insertInkStroke(InkStrokesCompanion s) =>
+      into(inkStrokes).insert(s);
+
+  Future<void> deleteInkStroke(int id) =>
+      (delete(inkStrokes)..where((s) => s.id.equals(id))).go();
+
+  Future<void> deleteInkStrokesById(Set<int> ids) =>
+      (delete(inkStrokes)..where((s) => s.id.isIn(ids))).go();
 }

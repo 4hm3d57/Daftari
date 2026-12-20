@@ -2,28 +2,30 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'reader_config.dart';
+import 'reader_providers.dart';
 
 /// Mihon-style reader settings bottom sheet.
-class ReaderMenu extends StatelessWidget {
+///
+/// Reads config from [readerConfigProvider] and writes through the notifier,
+/// so taps rebuild instantly instead of round-tripping through the screen.
+class ReaderMenu extends ConsumerWidget {
   const ReaderMenu({
     super.key,
-    required this.config,
-    required this.onChanged,
+    required this.bookId,
     this.brightness,
     this.onBrightnessChanged,
   });
 
-  final ReaderConfig config;
-  final ValueChanged<ReaderConfig> onChanged;
+  final int bookId;
   final double? brightness;
   final ValueChanged<double>? onBrightnessChanged;
 
   static Future<void> show(
     BuildContext context, {
-    required ReaderConfig config,
-    required ValueChanged<ReaderConfig> onChanged,
+    required int bookId,
     double? brightness,
     ValueChanged<double>? onBrightnessChanged,
   }) {
@@ -32,8 +34,7 @@ class ReaderMenu extends StatelessWidget {
       showDragHandle: true,
       isScrollControlled: true,
       builder: (_) => ReaderMenu(
-        config: config,
-        onChanged: onChanged,
+        bookId: bookId,
         brightness: brightness,
         onBrightnessChanged: onBrightnessChanged,
       ),
@@ -41,9 +42,24 @@ class ReaderMenu extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final showBrightness =
-        !kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS || Platform.isWindows);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final config = ref.watch(readerConfigProvider(bookId));
+    if (config == null) {
+      return const SafeArea(
+        child: SizedBox(
+          height: 200,
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
+    void update(ReaderConfig cfg) =>
+        ref.read(readerConfigProvider(bookId).notifier).update(cfg);
+
+    final showBrightness = !kIsWeb &&
+        (Platform.isAndroid ||
+            Platform.isIOS ||
+            Platform.isMacOS ||
+            Platform.isWindows);
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
@@ -60,7 +76,24 @@ class ReaderMenu extends StatelessWidget {
                   ChoiceChip(
                     label: Text(m.label),
                     selected: config.mode == m,
-                    onSelected: (_) => onChanged(config.copyWith(mode: m)),
+                    onSelected: (_) => update(config.copyWith(mode: m)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _Section('Page fit'),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final (label, fit) in [
+                  ('Fill screen', PageFit.fill),
+                  ('Fit width', PageFit.fitWidth),
+                  ('Fit screen', PageFit.fitPage),
+                ])
+                  ChoiceChip(
+                    label: Text(label),
+                    selected: config.pageFit == fit,
+                    onSelected: (_) => update(config.copyWith(pageFit: fit)),
                   ),
               ],
             ),
@@ -71,25 +104,25 @@ class ReaderMenu extends StatelessWidget {
               title: const Text('Dual-page spread'),
               subtitle: const Text('Two pages side by side (vertical modes)'),
               value: config.dualPage,
-              onChanged: (v) => onChanged(config.copyWith(dualPage: v)),
+              onChanged: (v) => update(config.copyWith(dualPage: v)),
             ),
             SwitchListTile(
               dense: true,
               title: const Text('Invert colors'),
               value: config.invertColors,
-              onChanged: (v) => onChanged(config.copyWith(invertColors: v)),
+              onChanged: (v) => update(config.copyWith(invertColors: v)),
             ),
             SwitchListTile(
               dense: true,
               title: const Text('Grayscale'),
               value: config.grayscale,
-              onChanged: (v) => onChanged(config.copyWith(grayscale: v)),
+              onChanged: (v) => update(config.copyWith(grayscale: v)),
             ),
             SwitchListTile(
               dense: true,
               title: const Text('Keep screen on'),
               value: config.keepScreenOn,
-              onChanged: (v) => onChanged(config.copyWith(keepScreenOn: v)),
+              onChanged: (v) => update(config.copyWith(keepScreenOn: v)),
             ),
             const SizedBox(height: 8),
             _Section('Background'),
@@ -106,7 +139,7 @@ class ReaderMenu extends StatelessWidget {
                     label: Text(label),
                     selected: config.background == bg,
                     onSelected: (_) =>
-                        onChanged(config.copyWith(background: bg)),
+                        update(config.copyWith(background: bg)),
                   ),
               ],
             ),
