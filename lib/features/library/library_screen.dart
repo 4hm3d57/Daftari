@@ -340,8 +340,10 @@ class _EmptyLibrary extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.menu_book_outlined,
-              size: 72, color: Theme.of(context).colorScheme.outline),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(20),
+            child: Image.asset('assets/icon/logo.png', width: 88, height: 88),
+          ),
           const SizedBox(height: 16),
           Text('Your library is empty',
               style: Theme.of(context).textTheme.titleMedium),

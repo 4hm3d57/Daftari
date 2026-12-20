@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8B6FE8"/>
+      <stop offset="0.55" stop-color="#6750A4"/>
+      <stop offset="1" stop-color="#3A2A75"/>
+    </linearGradient>
+    <linearGradient id="sheet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EDE8FA"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFC24B"/>
+      <stop offset="1" stop-color="#F39C12"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#1D1245" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- background -->
+  <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
+
+  <!-- subtle top light -->
+  <ellipse cx="512" cy="180" rx="560" ry="240" fill="#FFFFFF" opacity="0.08"/>
+
+  <!-- back document -->
+  <g transform="rotate(-9 500 560)" opacity="0.4">
+    <rect x="310" y="330" width="380" height="470" rx="38" fill="#FFFFFF"/>
+  </g>
+
+  <!-- front document -->
+  <g filter="url(#soft)">
+    <rect x="352" y="300" width="372" height="470" rx="36" fill="url(#sheet)" transform="rotate(3 538 535)"/>
+  </g>
+
+  <!-- folded corner -->
+  <g transform="rotate(3 538 535)">
+    <path d="M 636 300 L 724 300 Q 724 300 724 336 L 724 388 L 636 300 Z" fill="#D8CCF0"/>
+    <path d="M 636 300 L 724 388 L 672 392 Q 640 394 640 362 L 636 300 Z" fill="#C4B3E8" opacity="0.8"/>
+  </g>
+
+  <!-- text lines on front document -->
+  <g transform="rotate(3 538 535)" fill="#6750A4">
+    <rect x="400" y="430" width="250" height="26" rx="13" opacity="0.85"/>
+    <rect x="400" y="486" width="210" height="26" rx="13" opacity="0.6"/>
+    <rect x="400" y="542" width="240" height="26" rx="13" opacity="0.45"/>
+    <rect x="400" y="598" width="160" height="26" rx="13" opacity="0.35"/>
+    <rect x="400" y="654" width="200" height="26" rx="13" opacity="0.28"/>
+  </g>
+
+  <!-- bookmark ribbon -->
+  <g filter="url(#soft)">
+    <path d="M 560 236 L 636 236 L 636 470 L 598 428 L 560 470 Z" fill="url(#ribbon)"/>
+  </g>
+
+  <!-- small highlight dot on ribbon -->
+  <circle cx="598" cy="290" r="13" fill="#FFFFFF" opacity="0.35"/>
+</svg>

@@ -87,6 +87,10 @@ class SettingsScreen extends ConsumerWidget {
           const Divider(),
           _Header('About'),
           const ListTile(
+            leading: CircleAvatar(
+              backgroundImage: AssetImage('assets/icon/logo.png'),
+              radius: 20,
+            ),
             title: Text('Daftari'),
             subtitle: Text('A Mihon-inspired PDF reader'),
           ),
